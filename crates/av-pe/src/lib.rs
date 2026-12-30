@@ -1,3 +1,4 @@
+use aho_corasick::AhoCorasick;
 use av_core::{AvError, Result, RiskFactor};
 use pelite::pe32::Pe as Pe32Trait;
 use pelite::pe64::Pe as Pe64Trait;
@@ -5,6 +6,7 @@ use pelite::PeFile;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub const FEATURE_COUNT: usize = 24;
 
@@ -376,37 +378,39 @@ pub fn shannon_entropy(data: &[u8]) -> f32 {
     entropy as f32
 }
 
+static STRING_MATCHER: LazyLock<AhoCorasick> = LazyLock::new(|| {
+    let mut patterns: Vec<Vec<u8>> = Vec::with_capacity(SUSPICIOUS_STRING_TOKENS.len() * 2);
+    for tok in SUSPICIOUS_STRING_TOKENS {
+        patterns.push(tok.as_bytes().to_vec());
+        // UTF-16LE encoding for wide Windows strings
+        let wide: Vec<u8> = tok.bytes().flat_map(|b| [b, 0]).collect();
+        patterns.push(wide);
+    }
+    AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(patterns)
+        .expect("Valid AhoCorasick patterns")
+});
+
 fn scan_printable_strings(bytes: &[u8]) -> (usize, usize) {
     let mut printable_count = 0usize;
-    let mut suspicious_count = 0usize;
-    let mut current = Vec::with_capacity(64);
-
-    let check_buf = |buf: &[u8], p_count: &mut usize, s_count: &mut usize| {
-        if buf.len() >= 5 {
-            *p_count += 1;
-            if let Ok(s) = std::str::from_utf8(buf) {
-                let lower = s.to_ascii_lowercase();
-                if SUSPICIOUS_STRING_TOKENS.iter().any(|tok| lower.contains(tok)) {
-                    *s_count += 1;
-                }
-            }
-        }
-    };
+    let mut run_len = 0usize;
 
     for &b in bytes {
         if b.is_ascii_graphic() || b == b' ' {
-            if current.len() < 512 {
-                current.push(b);
+            run_len += 1;
+        } else {
+            if run_len >= 5 {
+                printable_count += 1;
             }
-        } else if !current.is_empty() {
-            check_buf(&current, &mut printable_count, &mut suspicious_count);
-            current.clear();
+            run_len = 0;
         }
     }
-    if !current.is_empty() {
-        check_buf(&current, &mut printable_count, &mut suspicious_count);
+    if run_len >= 5 {
+        printable_count += 1;
     }
 
+    let suspicious_count = STRING_MATCHER.find_iter(bytes).count();
     (printable_count, suspicious_count)
 }
 

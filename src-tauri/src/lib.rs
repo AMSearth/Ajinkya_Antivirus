@@ -135,9 +135,13 @@ fn start_scan(
                             if let Some(q) = q_entry {
                                 let _ = store.add_quarantine(q);
                             }
-                            let _ = store.record_scan(res.clone());
+                            store.record_scan_memory(res.clone());
                         }
-                        let _ = app.emit(
+                        if let Ok(store) = store_arc.lock() {
+            let _ = store.save();
+        }
+
+        let _ = app.emit(
                             "scan-progress",
                             ScanProgressEvent {
                                 scanned,
@@ -175,7 +179,7 @@ fn start_scan(
                                 if let Some(q) = q_entry {
                                     let _ = store.add_quarantine(q);
                                 }
-                                let _ = store.record_scan(res.clone());
+                                store.record_scan_memory(res.clone());
                             }
                             if scanned % 5 == 0
                                 || matches!(
@@ -183,7 +187,11 @@ fn start_scan(
                                     ThreatVerdict::Malicious | ThreatVerdict::Suspicious
                                 )
                             {
-                                let _ = app.emit(
+                                if let Ok(store) = store_arc.lock() {
+            let _ = store.save();
+        }
+
+        let _ = app.emit(
                                     "scan-progress",
                                     ScanProgressEvent {
                                         scanned,
@@ -196,6 +204,10 @@ fn start_scan(
                     }
                 }
             }
+        }
+
+        if let Ok(store) = store_arc.lock() {
+            let _ = store.save();
         }
 
         let _ = app.emit(
@@ -225,6 +237,7 @@ fn restore_quarantine(id: String, state: State<'_, AppState>) -> Result<(), Stri
         .remove_quarantine(uuid)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Quarantine entry not found".to_string())?;
+    let _ = store.add_allowlist_hash(entry.sha256.clone());
 
     let mut engine = state.engine.lock().map_err(|e| e.to_string())?;
     engine.sigs.add_allow(entry.sha256.clone());
@@ -263,8 +276,11 @@ pub fn run() {
     let model_path = model_candidates.into_iter().find(|p| p.exists());
     let model_loaded = model_path.is_some();
 
-    let engine = ScanEngine::new(config.clone(), model_path.as_deref())
+    let mut engine = ScanEngine::new(config.clone(), model_path.as_deref())
         .expect("Failed to initialize ScanEngine");
+    for hash in &store.state.allowlist {
+        engine.sigs.add_allow(hash.clone());
+    }
 
     let store_arc = Arc::new(Mutex::new(store));
     let engine_arc = Arc::new(Mutex::new(engine));
@@ -278,7 +294,21 @@ pub fn run() {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async move {
+            let mut recent: std::collections::HashMap<PathBuf, std::time::Instant> =
+                std::collections::HashMap::new();
             while let Some(path) = rx_paths.recv().await {
+                let now = std::time::Instant::now();
+                if let Some(&last) = recent.get(&path) {
+                    if now.duration_since(last) < std::time::Duration::from_millis(1500) {
+                        continue;
+                    }
+                }
+                recent.insert(path.clone(), now);
+                if recent.len() > 2048 {
+                    recent.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(10));
+                }
+
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                 let enabled = rt_engine
                     .lock()
                     .map(|e| e.config.realtime_enabled)

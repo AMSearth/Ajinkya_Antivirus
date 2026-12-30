@@ -1,5 +1,5 @@
 use av_core::{
-    sha256_file, AvConfig, DetectionSource, QuarantineEntry, Result, ScanResult, ThreatVerdict,
+    AvConfig, DetectionSource, QuarantineEntry, Result, ScanResult, ThreatVerdict,
 };
 use av_ml::MlClassifier;
 use av_pe::{extract_from_bytes, is_pe_magic};
@@ -7,10 +7,10 @@ use av_quarantine::QuarantineVault;
 use av_sigs::{has_valid_authenticode, SignatureDb};
 use chrono::Utc;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
 use uuid::Uuid;
 
 pub struct ScanEngine {
@@ -89,7 +89,9 @@ impl ScanEngine {
             });
         }
 
-        let sha256 = sha256_file(path)?;
+        // Single-pass read to avoid redundant I/O and close TOCTOU window
+        let bytes = fs::read(path)?;
+        let sha256 = hex::encode(Sha256::digest(&bytes));
 
         if self.sigs.is_allowed(&sha256) {
             return Ok(ScanResult {
@@ -120,8 +122,9 @@ impl ScanEngine {
                 quarantined: false,
             };
             if self.config.auto_quarantine {
-                if let Ok(q_entry) = self.vault.quarantine_file(
+                if let Ok(q_entry) = self.vault.quarantine_bytes(
                     path,
+                    &bytes,
                     sha256,
                     ThreatVerdict::Malicious,
                     1.0,
@@ -134,7 +137,6 @@ impl ScanEngine {
             return Ok(result);
         }
 
-        let bytes = fs::read(path)?;
         if !is_pe_magic(&bytes) {
             return Ok(ScanResult {
                 id: Uuid::new_v4(),
@@ -189,10 +191,14 @@ impl ScanEngine {
 
         let mut quarantined = false;
         if self.config.auto_quarantine && verdict == ThreatVerdict::Malicious {
-            if let Ok(q_entry) =
-                self.vault
-                    .quarantine_file(path, sha256.clone(), verdict, confidence, risk_factors.clone())
-            {
+            if let Ok(q_entry) = self.vault.quarantine_bytes(
+                path,
+                &bytes,
+                sha256.clone(),
+                verdict,
+                confidence,
+                risk_factors.clone(),
+            ) {
                 self.last_quarantined = Some(q_entry);
                 quarantined = true;
             }
@@ -265,8 +271,6 @@ pub fn spawn_realtime_watcher(
             ) {
                 for path in event.paths {
                     if path.is_file() {
-                        // Brief settle delay for browser/copy locks
-                        std::thread::sleep(Duration::from_millis(120));
                         let _ = tx_paths.send(path);
                     }
                 }
@@ -289,8 +293,9 @@ mod tests {
         fs::create_dir_all(&scan_dir).unwrap();
 
         let sample_path = scan_dir.join("sample_block.bin");
-        fs::write(&sample_path, b"MYANTIVIRUS_SAFE_BLOCKLIST_TEST_PAYLOAD").unwrap();
-        let sample_hash = sha256_file(&sample_path).unwrap();
+        let sample_bytes = b"MYANTIVIRUS_SAFE_BLOCKLIST_TEST_PAYLOAD";
+        fs::write(&sample_path, sample_bytes).unwrap();
+        let sample_hash = hex::encode(Sha256::digest(sample_bytes));
 
         let mut cfg = AvConfig::default();
         cfg.data_dir = temp.join("data");

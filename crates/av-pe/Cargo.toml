@@ -6,4 +6,5 @@ edition.workspace = true
 [dependencies]
 av-core = { path = "../av-core" }
 pelite = "0.10"
+aho-corasick = "1.1"
 serde.workspace = true

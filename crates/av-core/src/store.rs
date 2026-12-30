@@ -9,6 +9,8 @@ pub struct AvState {
     pub config: AvConfig,
     pub scan_history: Vec<ScanResult>,
     pub quarantine: Vec<QuarantineEntry>,
+    #[serde(default)]
+    pub allowlist: Vec<String>,
 }
 
 pub struct StateStore {
@@ -44,12 +46,25 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn record_scan(&mut self, result: ScanResult) -> Result<()> {
+    pub fn record_scan_memory(&mut self, result: ScanResult) {
         self.state.scan_history.insert(0, result);
         if self.state.scan_history.len() > 1000 {
             self.state.scan_history.truncate(1000);
         }
+    }
+
+    pub fn record_scan(&mut self, result: ScanResult) -> Result<()> {
+        self.record_scan_memory(result);
         self.save()
+    }
+
+    pub fn add_allowlist_hash(&mut self, sha256: String) -> Result<()> {
+        let lower = sha256.to_ascii_lowercase();
+        if !self.state.allowlist.contains(&lower) {
+            self.state.allowlist.push(lower);
+            self.save()?;
+        }
+        Ok(())
     }
 
     pub fn add_quarantine(&mut self, entry: QuarantineEntry) -> Result<()> {

@@ -20,17 +20,29 @@ impl QuarantineVault {
         fs::create_dir_all(vault_dir)?;
         let key_path = vault_dir.join(KEY_FILE_NAME);
         let key = if key_path.exists() {
-            let bytes = fs::read(&key_path)?;
-            if bytes.len() != 32 {
-                return Err(AvError::Quarantine("Invalid vault key length".into()));
+            let stored = fs::read(&key_path)?;
+            if stored.len() == 32 {
+                // Migrate legacy plaintext key to DPAPI-protected storage
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&stored);
+                if let Ok(protected) = dpapi_protect(&k) {
+                    let _ = fs::write(&key_path, protected);
+                }
+                k
+            } else {
+                let raw = dpapi_unprotect(&stored)?;
+                if raw.len() != 32 {
+                    return Err(AvError::Quarantine("Invalid unprotected vault key length".into()));
+                }
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&raw);
+                k
             }
-            let mut k = [0u8; 32];
-            k.copy_from_slice(&bytes);
-            k
         } else {
             let mut k = [0u8; 32];
             rand::thread_rng().fill_bytes(&mut k);
-            fs::write(&key_path, k)?;
+            let protected = dpapi_protect(&k)?;
+            fs::write(&key_path, protected)?;
             k
         };
 
@@ -49,6 +61,20 @@ impl QuarantineVault {
         risk_factors: Vec<RiskFactor>,
     ) -> Result<QuarantineEntry> {
         let plaintext = fs::read(source_path)?;
+        self.quarantine_bytes(source_path, &plaintext, sha256, verdict, confidence, risk_factors)
+    }
+
+    /// Encrypt already-read bytes into the quarantine vault and remove the source file,
+    /// avoiding a redundant read and closing the TOCTOU window.
+    pub fn quarantine_bytes(
+        &self,
+        source_path: &Path,
+        plaintext: &[u8],
+        sha256: String,
+        verdict: ThreatVerdict,
+        confidence: f32,
+        risk_factors: Vec<RiskFactor>,
+    ) -> Result<QuarantineEntry> {
         let original_size = plaintext.len() as u64;
 
         let cipher = Aes256Gcm::new_from_slice(&self.key)
@@ -58,7 +84,7 @@ impl QuarantineVault {
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let ciphertext = cipher
-            .encrypt(nonce, plaintext.as_ref())
+            .encrypt(nonce, plaintext)
             .map_err(|e| AvError::Quarantine(format!("Encryption failed: {e}")))?;
 
         let id = Uuid::new_v4();
@@ -70,7 +96,6 @@ impl QuarantineVault {
         payload.extend_from_slice(&ciphertext);
         fs::write(&vault_file, payload)?;
 
-        // Remove original file after vault write succeeds
         fs::remove_file(source_path)?;
 
         Ok(QuarantineEntry {
@@ -87,6 +112,14 @@ impl QuarantineVault {
     }
 
     pub fn restore_file(&self, entry: &QuarantineEntry) -> Result<()> {
+        if let Ok(meta) = fs::symlink_metadata(&entry.original_path) {
+            if meta.file_type().is_symlink() {
+                return Err(AvError::Quarantine(
+                    "Refusing to restore over a symbolic link".into(),
+                ));
+            }
+        }
+
         let payload = fs::read(&entry.vault_file)?;
         if payload.len() < 16 || &payload[..4] != VAULT_MAGIC {
             return Err(AvError::Quarantine("Corrupt quarantine file header".into()));
@@ -114,6 +147,80 @@ impl QuarantineVault {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let mut in_blob = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+
+    unsafe {
+        CryptProtectData(
+            &mut in_blob,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+        .map_err(|e| AvError::Quarantine(format!("DPAPI CryptProtectData failed: {e}")))?;
+
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let result = slice.to_vec();
+        let _ = LocalFree(HLOCAL(out_blob.pbData as *mut _));
+        Ok(result)
+    }
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let mut in_blob = CRYPT_INTEGER_BLOB {
+        cbData: data.len() as u32,
+        pbData: data.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+
+    unsafe {
+        CryptUnprotectData(
+            &mut in_blob,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+        .map_err(|e| AvError::Quarantine(format!("DPAPI CryptUnprotectData failed: {e}")))?;
+
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let result = slice.to_vec();
+        let _ = LocalFree(HLOCAL(out_blob.pbData as *mut _));
+        Ok(result)
+    }
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+    Ok(data.to_vec())
+}
+
+#[cfg(not(windows))]
+fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>> {
+    Ok(data.to_vec())
 }
 
 #[cfg(test)]

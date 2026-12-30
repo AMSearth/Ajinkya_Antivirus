@@ -228,7 +228,9 @@ dependencies = [
  "av-quarantine",
  "av-sigs",
  "chrono",
+ "hex",
  "notify",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "uuid",
@@ -238,6 +240,7 @@ dependencies = [
 name = "av-pe"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "av-core",
  "pelite",
  "serde",
@@ -252,6 +255,7 @@ dependencies = [
  "chrono",
  "rand",
  "uuid",
+ "windows 0.58.0",
 ]
 
 [[package]]

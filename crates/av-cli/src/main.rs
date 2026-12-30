@@ -1,3 +1,4 @@
+use av_core::store::StateStore;
 use av_core::{AvConfig, ThreatVerdict};
 use av_monitor::ScanEngine;
 use clap::{Parser, Subcommand};
@@ -25,7 +26,9 @@ enum Commands {
 
 fn main() {
     let cli = Cli::parse();
-    let mut config = AvConfig::default();
+    let default_cfg = AvConfig::default();
+    let mut store = StateStore::load_or_init(&default_cfg.db_path()).expect("Failed to open state store");
+    let mut config = store.state.config.clone();
 
     match cli.command {
         Commands::Scan { path, no_quarantine } => {
@@ -38,28 +41,55 @@ fn main() {
                 None
             };
             let mut engine = ScanEngine::new(config, model_opt).expect("Failed to initialize engine");
+            for hash in &store.state.allowlist {
+                engine.sigs.add_allow(hash.clone());
+            }
+
             if path.is_file() {
                 let res = engine.scan_file(&path).expect("Scan failed");
+                if let Some(q) = engine.last_quarantined.take() {
+                    let _ = store.add_quarantine(q);
+                }
+                let _ = store.record_scan(res.clone());
                 println!("{}", serde_json::to_string_pretty(&res).unwrap());
             } else if path.is_dir() {
-                let results = engine
-                    .scan_directory(&path, |r| {
-                        if matches!(r.verdict, ThreatVerdict::Malicious | ThreatVerdict::Suspicious) {
-                            println!(
-                                "[{:?}] {:.2}% {} (quarantined={})",
-                                r.verdict,
-                                r.confidence * 100.0,
-                                r.file_path.display(),
-                                r.quarantined
-                            );
+                let mut stack = vec![path];
+                let mut scanned = 0usize;
+                let mut threats = 0usize;
+                while let Some(dir) = stack.pop() {
+                    if engine.is_excluded(&dir) {
+                        continue;
+                    }
+                    let Ok(entries) = std::fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.is_file() {
+                            if let Ok(r) = engine.scan_file(&p) {
+                                scanned += 1;
+                                if let Some(q) = engine.last_quarantined.take() {
+                                    let _ = store.add_quarantine(q);
+                                }
+                                if matches!(r.verdict, ThreatVerdict::Malicious | ThreatVerdict::Suspicious) {
+                                    threats += 1;
+                                    println!(
+                                        "[{:?}] {:.2}% {} (quarantined={})",
+                                        r.verdict,
+                                        r.confidence * 100.0,
+                                        r.file_path.display(),
+                                        r.quarantined
+                                    );
+                                }
+                                store.record_scan_memory(r);
+                            }
                         }
-                    })
-                    .expect("Directory scan failed");
-                let threats = results
-                    .iter()
-                    .filter(|r| matches!(r.verdict, ThreatVerdict::Malicious | ThreatVerdict::Suspicious))
-                    .count();
-                println!("Scanned {} files, found {} threat(s).", results.len(), threats);
+                    }
+                }
+                let _ = store.save();
+                println!("Scanned {} files, found {} threat(s).", scanned, threats);
             } else {
                 eprintln!("Path not found: {}", path.display());
                 std::process::exit(1);

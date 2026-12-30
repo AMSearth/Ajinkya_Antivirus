@@ -10,6 +10,8 @@ av-ml = { path = "../av-ml" }
 av-sigs = { path = "../av-sigs" }
 av-quarantine = { path = "../av-quarantine" }
 notify = "7.0"
+sha2.workspace = true
+hex.workspace = true
 tokio.workspace = true
 chrono.workspace = true
 uuid.workspace = true
