@@ -1,0 +1,14 @@
+[project]
+name = "myantivirus-ml"
+version = "0.1.0"
+description = "Static PE malware classifier training pipeline for MyAntiVirus"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scikit-learn>=1.5",
+    "lightgbm>=4.5",
+    "onnxmltools>=1.12",
+    "skl2onnx>=1.17",
+    "onnxruntime>=1.19",
+    "pefile>=2024.8.26",
+]

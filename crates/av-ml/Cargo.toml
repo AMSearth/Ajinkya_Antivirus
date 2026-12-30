@@ -1,0 +1,10 @@
+[package]
+name = "av-ml"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+av-core = { path = "../av-core" }
+av-pe = { path = "../av-pe" }
+ort = "2.0.0-rc.9"
+serde.workspace = true

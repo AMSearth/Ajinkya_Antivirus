@@ -1,0 +1,9 @@
+[package]
+name = "av-pe"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+av-core = { path = "../av-core" }
+pelite = "0.10"
+serde.workspace = true

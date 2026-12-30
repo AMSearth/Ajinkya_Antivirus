@@ -1,0 +1,16 @@
+[package]
+name = "av-monitor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+av-core = { path = "../av-core" }
+av-pe = { path = "../av-pe" }
+av-ml = { path = "../av-ml" }
+av-sigs = { path = "../av-sigs" }
+av-quarantine = { path = "../av-quarantine" }
+notify = "7.0"
+tokio.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+tracing.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "av-quarantine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+av-core = { path = "../av-core" }
+aes-gcm = "0.10"
+rand = "0.8"
+chrono.workspace = true
+uuid.workspace = true

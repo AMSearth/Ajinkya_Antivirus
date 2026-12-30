@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "features": [
+    "file_size_log",
+    "is_64bit",
+    "is_dll",
+    "subsystem",
+    "has_aslr",
+    "has_dep",
+    "has_cfg",
+    "num_sections",
+    "max_section_entropy",
+    "mean_section_entropy",
+    "min_section_entropy",
+    "rwx_section_count",
+    "executable_section_count",
+    "zero_raw_size_sections",
+    "virtual_to_raw_ratio",
+    "file_entropy",
+    "imported_dll_count",
+    "imported_api_count",
+    "suspicious_api_count",
+    "export_count",
+    "has_debug_dir",
+    "has_tls_callbacks",
+    "printable_string_count",
+    "suspicious_string_count"
+  ]
+}
